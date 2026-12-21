@@ -28,8 +28,6 @@ jobs:
           if [ -x "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses > /dev/null || true
             "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
-          else
-            echo "sdkmanager not found at $SDKMANAGER; relying on preinstalled SDK"
           fi
 
       - name: Setup Gradle 8.9
@@ -48,7 +46,7 @@ jobs:
               echo "ERROR: No XiaomiKB_KZ_Android_*.zip archive found in repository root."
               exit 1
             fi
-            echo "Extracting $ZIP_FILE into _build_src (original archive kept intact)..."
+            echo "Selected archive: $ZIP_FILE"
             rm -rf _build_src
             mkdir -p _build_src
             unzip -q "$ZIP_FILE" -d _build_src
@@ -56,22 +54,28 @@ jobs:
             echo "project_dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Run unit tests
+      - name: Run unit tests & build Debug APK
         working-directory: ${{ steps.extract.outputs.project_dir }}
-        run: gradle testDebugUnitTest --no-daemon
-
-      - name: Build Debug APK
-        working-directory: ${{ steps.extract.outputs.project_dir }}
-        run: gradle assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          if ! gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle_build.log; then
+            echo "## Gradle Build Error Summary" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 80 gradle_build.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
       - name: Verify generated APK
         working-directory: ${{ steps.extract.outputs.project_dir }}
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK"
-          ls -lh "$APK"
+          SIZE=$(ls -lh "$APK" | awk '{print $5}')
           unzip -t "$APK" > /dev/null
-          echo "APK archive integrity verified successfully."
+          echo "## APK Build Succeeded" >> "$GITHUB_STEP_SUMMARY"
+          echo "- File: \`app-debug.apk\` ($SIZE)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Integrity check: \`unzip -t\` PASSED" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
