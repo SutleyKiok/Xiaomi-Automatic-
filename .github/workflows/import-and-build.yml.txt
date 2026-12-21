@@ -1,0 +1,81 @@
+name: Import Xiaomi KB and Build APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Verify pre-installed Android SDK & accept licenses
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+          else
+            echo "sdkmanager not found at $SDKMANAGER; relying on preinstalled SDK"
+          fi
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract project archive (if present)
+        id: extract
+        run: |
+          if [ -f "settings.gradle.kts" ]; then
+            echo "project_dir=." >> "$GITHUB_OUTPUT"
+          else
+            ZIP_FILE=$(ls -1t XiaomiKB_KZ_Android_*.zip 2>/dev/null | head -n 1)
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: No XiaomiKB_KZ_Android_*.zip archive found in repository root."
+              exit 1
+            fi
+            echo "Extracting $ZIP_FILE into _build_src (original archive kept intact)..."
+            rm -rf _build_src
+            mkdir -p _build_src
+            unzip -q "$ZIP_FILE" -d _build_src
+            PROJ_DIR=$(dirname "$(find _build_src -name 'settings.gradle.kts' | head -n 1)")
+            echo "project_dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run unit tests
+        working-directory: ${{ steps.extract.outputs.project_dir }}
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Build Debug APK
+        working-directory: ${{ steps.extract.outputs.project_dir }}
+        run: gradle assembleDebug --no-daemon
+
+      - name: Verify generated APK
+        working-directory: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          ls -lh "$APK"
+          unzip -t "$APK" > /dev/null
+          echo "APK archive integrity verified successfully."
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XiaomiKB-Kazakhstan-APK
+          path: ${{ steps.extract.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
